@@ -1,14 +1,22 @@
-"""Take over a release of NMSIS: python extras/update.py <NMSIS checkout>
+"""Take over new versions of the two libraries and generate src/:
 
-Copies the needed parts of https://github.com/Nuclei-Software/NMSIS unmodified
-to NMSIS/ and generates src/, which is what PlatformIO and the Arduino IDE
-compile. Files in src/ only include the ones in NMSIS/, plus two wrappers:
-  nmsis_core.h    renames what WCH's core_riscv.h defines, too
-  riscv_vector.h  works around a hardware bug of the CH32V4x7's core
+  python extras/update.py [--dsp <NMSIS checkout>] [--nn <Qingke_RV_NN checkout>]
+
+Copies the needed parts unmodified:
+  https://github.com/Nuclei-Software/NMSIS to NMSIS/ (DSP functions)
+  https://github.com/openwch/Qingke_RV_NN to Qingke_RV_NN/ (neural networks)
+
+src/ is what PlatformIO and the Arduino IDE compile. Its files only include the
+copied ones, plus some wrappers:
+  nmsis_core.h         renames what WCH's core_riscv.h defines, too
+  riscv_nn_compiler.h  makes both libraries usable in one source file
+  nmsis_nn_names.h     NMSIS-NN's names for the types of Qingke_RV_NN
+  riscv_vector.h       works around a hardware bug of the CH32V4x7's core
 """
+import argparse
 import os
+import re
 import shutil
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
@@ -32,26 +40,67 @@ def forward(name, target):
     write(name, '#include "%s%s"\n' % (up, target))
 
 
-def copy(nmsis):
-    shutil.rmtree(os.path.join(ROOT, "NMSIS"), ignore_errors=True)
+def read(name):
+    with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def copy(checkout, target, parts):
+    shutil.rmtree(os.path.join(ROOT, target), ignore_errors=True)
     skip = shutil.ignore_patterns("CMakeLists.txt", "*.cmake", "UnitTest", ".git*")
-    for part in ("Core/Include", "DSP/Include", "DSP/PrivateInclude", "DSP/Source",
-                 "NN/Include", "NN/Source"):
-        shutil.copytree(os.path.join(nmsis, part), os.path.join(ROOT, "NMSIS", part), ignore=skip)
+    for part in parts:
+        shutil.copytree(os.path.join(checkout, part), os.path.join(ROOT, target, part), ignore=skip)
+
+
+def renamed(names, functions, prefix, include):
+    """Include a header without changing the meaning of these names. The
+    functions among them get a prefix."""
+    return "".join('#pragma push_macro("%s")\n#undef %s\n' % (n, n) + (
+        "#define %s %s_%s\n" % (n, prefix, n) if n in functions else "") for n in names) \
+        + include + "".join('#pragma pop_macro("%s")\n' % n for n in names)
 
 
 def headers():
-    for base in ("DSP/Include", "DSP/PrivateInclude", "NN/Include"):
+    for base in ("DSP/Include", "DSP/PrivateInclude"):
         top = os.path.join(ROOT, "NMSIS", base)
         for folder, _, files in os.walk(top):
             for name in files:
                 rel = os.path.relpath(os.path.join(folder, name), top).replace("\\", "/")
                 forward(rel, "NMSIS/%s/%s" % (base, rel))
-    push = "".join('#pragma push_macro("%s")\n#undef %s\n#define %s nmsis_%s\n' % ((c,) * 4) for c in CLASHES)
-    pop = "".join('#pragma pop_macro("%s")\n' % c for c in CLASHES)
+
+    # Helpers (__CLZ, __RWMB, ...) that both libraries define, in the same way
+    nn_compiler = "Qingke_RV_NN/NN/Include/Internal/riscv_nn_compiler.h"
+    text = read(nn_compiler)
+    functions = re.findall(r"^__STATIC_\w+ [a-z0-9_ ]+ (__\w+)\(", text, re.M)
+    names = functions + [n for n in re.findall(r"^ *#define (__\w+)", text, re.M) if n != "__ASM"]
+    include = '#include "../%s"\n' % nn_compiler
+    write("riscv_nn_compiler.h", "/* Both libraries define the same helper functions. Rename those of the one that\n"
+          " * is included second, so that a source file can include both. */\n"
+          "#ifndef CH32_NN_COMPILER_H\n#define CH32_NN_COMPILER_H\n#include \"riscv_vector.h\"\n"
+          "#ifdef CH32_NMSIS_CORE_H\n" + renamed(names, functions, "chmsis", include)
+          + "#else\n" + include + "#endif\n#endif\n")
+    include = '#include "../NMSIS/Core/Include/nmsis_core.h"\n'
     write("nmsis_core.h", "/* WCH's core_riscv.h defines functions with the same names. Rename NMSIS's,\n"
-          " * so that a source file can include both. */\n#ifndef CH32_NMSIS_CORE_H\n#define CH32_NMSIS_CORE_H\n"
-          + push + '#include "../NMSIS/Core/Include/nmsis_core.h"\n' + pop + "#endif\n")
+          " * so that a source file can include both. See also riscv_nn_compiler.h. */\n"
+          "#ifndef CH32_NMSIS_CORE_H\n#define CH32_NMSIS_CORE_H\n"
+          "#ifdef CH32_NN_COMPILER_H\n" + renamed(CLASHES + names, CLASHES + functions, "nmsis", include)
+          + "#else\n" + renamed(CLASHES, CLASHES, "nmsis", include) + "#endif\n#endif\n")
+
+    for name in sorted(os.listdir(os.path.join(ROOT, "Qingke_RV_NN", "NN", "Include"))):
+        if name.endswith(".h"):
+            # the internal functions: with vectors they only compile with USE_VEXT
+            extra = ("#if defined(__riscv_vector) && !defined(USE_VEXT)\n#define USE_VEXT\n#endif\n"
+                     "#undef MAX\n#undef MIN\n") if name == "riscv_nnsupportfunctions.h" else ""
+            write(name, '#include "riscv_nn_compiler.h"\n%s#include "../Qingke_RV_NN/NN/Include/%s"\n' % (extra, name) + (
+                '#include "nmsis_nn_names.h"\n' if name in (
+                    "riscv_nn_types.h", "riscv_nnfunctions.h", "riscv_nnsupportfunctions.h") else ""))
+    text = read("Qingke_RV_NN/NN/Include/riscv_nn_types.h")
+    types = re.findall(r"^\} *((?:riscv_)?chmsis_nn_\w+);", text, re.M)
+    values = sorted(set(re.findall(r"\bRISCV_CHMSIS_NN_\w+", text)))
+    write("nmsis_nn_names.h", "/* WCH's names begin with chmsis_nn_, those of NMSIS-NN with nmsis_nn_ */\n"
+          "#ifndef CH32_NMSIS_NN_NAMES_H\n#define CH32_NMSIS_NN_NAMES_H\n"
+          + "".join("typedef %s %s;\n" % (t, t.replace("chmsis", "nmsis")) for t in types)
+          + "".join("#define %s %s\n" % (v.replace("CHMSIS", "NMSIS"), v) for v in values) + "#endif\n")
 
 
 def vector_header():
@@ -66,10 +115,10 @@ def vector_header():
  * vector instruction are still queued, and a normal load comes soon after.
  * These assembler macros put a fence in front of every such move in the source
  * file, also in code that GCC vectorizes itself. Not reliable with LTO. */
+#if defined(__riscv_vector) // GCC 12 and older do not have this header
 #include_next <riscv_vector.h>
 #ifndef CH32_RISCV_VECTOR_H
 #define CH32_RISCV_VECTOR_H
-#if defined(__riscv_vector)
 __asm__(
 """ + "".join('    "%s\\n"\n' % line for line in lines) + """);
 #endif
@@ -86,18 +135,28 @@ def sources():
             if name in (group + ".c", "riscv_rvv_tables.c"):
                 forward("dsp/" + name, "NMSIS/DSP/Source/%s/%s" % (group, name))
                 count += 1
-    nn = os.path.join(ROOT, "NMSIS", "NN", "Source")
+    nn = os.path.join(ROOT, "Qingke_RV_NN", "NN", "Source")
     for group in sorted(os.listdir(nn)):
         for name in sorted(os.listdir(os.path.join(nn, group))):
             if name.endswith(".c"):
-                forward("nn/" + name, "NMSIS/NN/Source/%s/%s" % (group, name))
+                # WCH's switches: vector code with intrinsics, and a fence
+                # against the hardware bug (see riscv_vector.h)
+                write("nn/" + name, "#if defined(__riscv_vector)\n#define USE_VEXT\n#define QingKeV3V\n#endif\n"
+                      '#include "../../Qingke_RV_NN/NN/Source/%s/%s"\n' % (group, name))
                 count += 1
     print(count, "source files")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        copy(sys.argv[1])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dsp", help="checkout of Nuclei-Software/NMSIS")
+    parser.add_argument("--nn", help="checkout of openwch/Qingke_RV_NN")
+    args = parser.parse_args()
+    if args.dsp:
+        copy(args.dsp, "NMSIS", ("Core/Include", "DSP/Include", "DSP/PrivateInclude", "DSP/Source"))
+    if args.nn:
+        copy(args.nn, "Qingke_RV_NN", ("NN/Include", "NN/Source"))
+        shutil.copy(os.path.join(args.nn, "readme.md"), os.path.join(ROOT, "Qingke_RV_NN"))
     shutil.rmtree(SRC, ignore_errors=True)
     headers()
     vector_header()

@@ -4,10 +4,10 @@
  * vector instruction are still queued, and a normal load comes soon after.
  * These assembler macros put a fence in front of every such move in the source
  * file, also in code that GCC vectorizes itself. Not reliable with LTO. */
+#if defined(__riscv_vector) // GCC 12 and older do not have this header
 #include_next <riscv_vector.h>
 #ifndef CH32_RISCV_VECTOR_H
 #define CH32_RISCV_VECTOR_H
-#if defined(__riscv_vector)
 __asm__(
     ".ifndef .Lv3v_fence\n"
     ".set .Lv3v_fence, 1\n"

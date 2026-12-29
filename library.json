@@ -1,13 +1,13 @@
 {
   "$schema": "https://raw.githubusercontent.com/platformio/platformio-core/develop/platformio/assets/schema/library.json",
   "name": "NMSIS-CH32V",
-  "version": "1.6.0",
-  "description": "DSP and neural network functions (NMSIS-DSP and NMSIS-NN, Nuclei's port of CMSIS-DSP and CMSIS-NN to RISC-V) for WCH CH32V chips. Uses the vector instructions of the CH32V407 and CH32V467.",
+  "version": "1.6.1",
+  "description": "DSP and neural network functions (Nuclei's NMSIS-DSP and WCH's Qingke_RV_NN, ports of CMSIS-DSP and CMSIS-NN to RISC-V) for WCH CH32V chips. Uses the vector instructions of the CH32V407 and CH32V467.",
   "keywords": ["dsp", "nn", "neural network", "fft", "filter", "matrix", "cmsis", "nmsis", "risc-v", "vector", "ch32v"],
   "repository": {"type": "git", "url": "https://github.com/Community-PIO-CH32V/NMSIS-CH32V.git"},
   "license": "Apache-2.0",
   "frameworks": "*",
   "platforms": "ch32v",
   "headers": ["riscv_math.h", "riscv_nnfunctions.h"],
-  "build": {"flags": ["-O3", "-w"]}
+  "build": {"flags": ["-O3", "-w", "-fno-lto"]}
 }

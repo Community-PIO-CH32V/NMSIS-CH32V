@@ -1,21 +1,25 @@
 # NMSIS-CH32V
 
-DSP and neural network functions for WCH's CH32V chips, as a PlatformIO and Arduino library:
-[NMSIS](https://github.com/Nuclei-Software/NMSIS) 1.6.0 by Nuclei, a port of Arm's CMSIS-DSP and CMSIS-NN to RISC-V.
+DSP and neural network functions for WCH's CH32V chips, as a PlatformIO and Arduino library. It combines two ports of
+Arm's CMSIS-DSP and CMSIS-NN to RISC-V:
+
+- DSP: [NMSIS](https://github.com/Nuclei-Software/NMSIS) 1.6.0 by Nuclei.
+- Neural networks: [Qingke_RV_NN](https://github.com/openwch/Qingke_RV_NN) by WCH, commit `ee3a76b`. It is based on
+  NMSIS-NN and tuned for the CH32V407/V467.
 
 The **CH32V407 and CH32V467** have vector instructions, and the library uses them. Measured on a CH32V467 at 200 MHz,
 compared to the same library without vector instructions, both with `-O3`:
 
 | Function | Faster |
 |---|---|
-| Dot product q7 / q15 / q31 | 10.6x / 10.3x / 7.8x |
-| Matrix multiplication q7 / q15 | 11.5x / 10.3x |
-| FIR filter q15 / q31 | 4.7x / 5.4x |
+| Dot product q7 / q15 / q31 | 12.0x / 9.7x / 8.3x |
+| Matrix multiplication q7 / q15 | 12.7x / 9.7x |
+| FIR filter q15 / q31 | 4.5x / 5.8x |
 | Complex FFT, 256 points, q15 / q31 | 3.4x / 1.5x |
-| Convolution 3x3 / 1x1, s8 | 3.3x / 2.1x |
-| Fully connected layer, s8 | 4.0x |
-| Max / average pooling, s8 | 4.5x / 2.2x |
-| Depthwise convolution, softmax, biquad filter | no gain |
+| Convolution 3x3 / 1x1 / depthwise 3x3, s8 | 3.4x / 2.3x / 2.5x |
+| Fully connected layer, s8 | 4.4x |
+| Max / average pooling, s8 | 5.4x / 2.1x |
+| Softmax, biquad filter | no gain |
 
 There are no vector instructions for floating point on these chips: the `f32` functions work, but in software. On all
 other CH32V chips the library works without vector instructions.
@@ -42,7 +46,8 @@ compiles without vector instructions (`-march=rv32imac`), so there the functions
 
 The functions are those of [CMSIS-DSP](https://arm-software.github.io/CMSIS-DSP/latest/) and
 [CMSIS-NN](https://arm-software.github.io/CMSIS-NN/latest/), with `riscv_` in place of `arm_`:
-`arm_dot_prod_q15` is `riscv_dot_prod_q15`.
+`arm_dot_prod_q15` is `riscv_dot_prod_q15`. The types of the neural network functions begin with `chmsis_nn_` in WCH's
+code. The names of NMSIS-NN (`nmsis_nn_context`, `RISCV_NMSIS_NN_SUCCESS`, ...) work as well.
 
 - The DSP results of the vector version can differ in the last digits because it rounds differently. The neural
   network functions tested give identical results.
@@ -56,13 +61,17 @@ soon after. `src/riscv_vector.h` has the assembler put a `fence` in front of eve
 and in files that include it.
 
 PlatformIO's ch32v platform does the same for the whole program. If you compile with vector instructions in another
-way, the rest of your program is not protected, and with LTO the library is not either.
+way, the rest of your program is not protected.
+
+The library is always compiled without LTO (`library.json`): GCC 15 fails on vector intrinsics with `-flto`, which the
+openwch Arduino core uses.
 
 ## Update
 
-`NMSIS/` has unmodified files of NMSIS. `python extras/update.py <NMSIS folder>` takes over a new version and
-generates `src/` from it.
+`NMSIS/` and `Qingke_RV_NN/` have unmodified files of the two libraries.
+`python extras/update.py --dsp <NMSIS folder> --nn <Qingke_RV_NN folder>` takes over new versions (one or both) and
+generates `src/` from them.
 
 ## License
 
-Apache 2.0, like NMSIS. See [LICENSE](LICENSE).
+Apache 2.0, like both libraries. See [LICENSE](LICENSE).
